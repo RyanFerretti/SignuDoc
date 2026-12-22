@@ -76,6 +76,7 @@ import { typedSignatureFontFamily } from "@/app/fonts";
 import { getInitials } from "@/lib/initials";
 import {
   SignatureImageError,
+  drawnSignatureImage,
   signatureImageFromFile,
 } from "@/lib/signature-image";
 import { truncateToWholeCharacters } from "@/lib/text-truncate";
@@ -2711,6 +2712,9 @@ function SignatureDrawCanvas({
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const storedDataUrlRef = useRef<string | null>(initialDataUrl ?? null);
+  // What is drawn here is kept as the whole pad, so a resize leaves it where
+  // it is. A signature applied earlier comes back as only its ink.
+  const storedIsWholePadRef = useRef(false);
   const [hasSignature, setHasSignature] = useState(Boolean(initialDataUrl));
 
   useEffect(() => {
@@ -2736,7 +2740,30 @@ function SignatureDrawCanvas({
       const image = new window.Image();
 
       image.onload = () => {
-        context.drawImage(image, 0, 0, canvas.clientWidth, canvas.clientHeight);
+        const { clientHeight, clientWidth } = canvas;
+
+        if (storedIsWholePadRef.current) {
+          context.drawImage(image, 0, 0, clientWidth, clientHeight);
+          return;
+        }
+
+        // Centered at the size it was drawn, or smaller if the pad now is.
+        const ratio = Math.max(window.devicePixelRatio || 1, 1);
+        const scale = Math.min(
+          1 / ratio,
+          clientWidth / image.width,
+          clientHeight / image.height,
+        );
+        const width = image.width * scale;
+        const height = image.height * scale;
+
+        context.drawImage(
+          image,
+          (clientWidth - width) / 2,
+          (clientHeight - height) / 2,
+          width,
+          height,
+        );
       };
       image.src = storedDataUrlRef.current;
     };
@@ -2797,11 +2824,10 @@ function SignatureDrawCanvas({
       return;
     }
 
-    const dataUrl = canvas.toDataURL("image/png");
-
-    storedDataUrlRef.current = dataUrl;
+    storedDataUrlRef.current = canvas.toDataURL("image/png");
+    storedIsWholePadRef.current = true;
     setHasSignature(true);
-    onChange(dataUrl);
+    onChange(drawnSignatureImage(canvas));
   }
 
   function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {

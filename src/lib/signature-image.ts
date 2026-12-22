@@ -1,4 +1,4 @@
-// Browser-only: makes an uploaded image the same transparent, size-capped PNG a drawn signature is.
+// Browser-only: crops a drawn signature to its ink, and makes an uploaded image the same transparent, size-capped PNG.
 
 import { MAX_DRAWN_SIGNATURE_BYTES } from "./schemas/field.ts";
 
@@ -67,6 +67,59 @@ export function clearPaper(
   }
 
   return right < 0 ? null : { bottom, left, right, top };
+}
+
+/** The box around every pixel that is not fully transparent, or null without one. */
+export function findInk(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { bottom: number; left: number; right: number; top: number } | null {
+  let left = width;
+  let right = -1;
+  let top = height;
+  let bottom = -1;
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (pixels[(y * width + x) * 4 + 3] > 0) {
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
+    }
+  }
+
+  return right < 0 ? null : { bottom, left, right, top };
+}
+
+/**
+ * The drawing pad as a PNG of its ink and a small margin. The whole image is
+ * scaled to fit the field, so the empty pad around a small signature would
+ * make it smaller still.
+ */
+export function drawnSignatureImage(pad: HTMLCanvasElement): string {
+  const ink = findInk(
+    pad.getContext("2d")!.getImageData(0, 0, pad.width, pad.height).data,
+    pad.width,
+    pad.height,
+  );
+
+  if (!ink) {
+    return pad.toDataURL("image/png");
+  }
+
+  const margin = Math.ceil(4 * Math.max(window.devicePixelRatio || 1, 1));
+  const left = Math.max(0, ink.left - margin);
+  const top = Math.max(0, ink.top - margin);
+  const cropped = document.createElement("canvas");
+
+  cropped.width = Math.min(pad.width, ink.right + margin + 1) - left;
+  cropped.height = Math.min(pad.height, ink.bottom + margin + 1) - top;
+  cropped.getContext("2d")!.drawImage(pad, -left, -top);
+
+  return cropped.toDataURL("image/png");
 }
 
 function toPngDataUrl(source: HTMLCanvasElement, scale: number): string {
