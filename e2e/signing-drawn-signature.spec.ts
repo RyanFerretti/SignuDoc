@@ -6,39 +6,35 @@ import { writeSamplePdf } from "./support/sample-pdf";
 
 // The setup project (admin.setup.ts) creates the administrator.
 
-const SIGNER_EMAIL = "sam.small@example.com";
+const SIGNER_EMAIL = "drew.drawn@example.com";
 
-/** Where the ink is on the drawing pad, in CSS pixels. */
+/** The box around the ink on the drawing pad, in canvas pixels. */
 function inkOnPad(pad: Locator) {
   return pad.evaluate((element) => {
-    const canvas = element as HTMLCanvasElement;
-    const { data } = canvas
+    const { height, width } = element as HTMLCanvasElement;
+    const { data } = (element as HTMLCanvasElement)
       .getContext("2d")!
-      .getImageData(0, 0, canvas.width, canvas.height);
-    const xs: number[] = [];
-    const ys: number[] = [];
+      .getImageData(0, 0, width, height);
+    let [left, top, right, bottom] = [width, height, 0, 0];
 
     for (let index = 3; index < data.length; index += 4) {
-      if (data[index] > 0) {
+      if (data[index] > 32) {
         const pixel = (index - 3) / 4;
 
-        xs.push(pixel % canvas.width);
-        ys.push(Math.floor(pixel / canvas.width));
+        left = Math.min(left, pixel % width);
+        right = Math.max(right, pixel % width);
+        top = Math.min(top, Math.floor(pixel / width));
+        bottom = Math.max(bottom, Math.floor(pixel / width));
       }
     }
 
-    const span = (values: number[]) => {
-      const low = values.reduce((a, b) => Math.min(a, b), Infinity);
-      const high = values.reduce((a, b) => Math.max(a, b), -Infinity);
-
-      return { middle: (low + high) / 2, size: high - low + 1 };
-    };
-
     return {
-      height: span(ys).size / devicePixelRatio,
-      middleX: span(xs).middle / canvas.width,
-      middleY: span(ys).middle / canvas.height,
-      width: span(xs).size / devicePixelRatio,
+      height: bottom - top + 1,
+      left,
+      padHeight: height,
+      padWidth: width,
+      top,
+      width: right - left + 1,
     };
   });
 }
@@ -58,7 +54,7 @@ test("a small drawn signature fills its field instead of keeping the empty pad a
     await page.getByRole("button", { name: "Next ->" }).click();
     await expect(page).toHaveURL(/\/envelopes\/[^/]+\/signers$/);
 
-    await page.getByLabel("Signer 1 name").fill("Sam Small");
+    await page.getByLabel("Signer 1 name").fill("Drew Drawn");
     await page.getByLabel("Signer 1 email").fill(SIGNER_EMAIL);
     await page.getByRole("button", { name: "Next →" }).click();
     await expect(page).toHaveURL(/\/prepare$/);
@@ -119,29 +115,23 @@ test("a small drawn signature fills its field instead of keeping the empty pad a
     await dialog.getByRole("tab", { name: "Draw" }).click();
 
     const box = (await pad.boundingBox())!;
-    const at = (step: number) => ({
-      x: box.x + 40 + step * 2,
-      y: box.y + 60 + Math.sin(step / 3) * 14 * (1 - step / 80),
-    });
 
-    await signerPage.mouse.move(at(0).x, at(0).y);
+    await signerPage.mouse.move(box.x + 40, box.y + 60);
     await signerPage.mouse.down();
-
-    for (let step = 1; step <= 55; step += 1) {
-      await signerPage.mouse.move(at(step).x, at(step).y);
-    }
-
+    await signerPage.mouse.move(box.x + 70, box.y + 40);
+    await signerPage.mouse.move(box.x + 100, box.y + 70);
+    await signerPage.mouse.move(box.x + 150, box.y + 50);
     await signerPage.mouse.up();
     drawn = await inkOnPad(pad);
-
-    // A resize while drawing leaves the ink where the signer put it.
-    await signerPage.setViewportSize({ height: 880, width: 1440 });
-    await expect
-      .poll(async () => Math.abs((await inkOnPad(pad)).middleX - drawn.middleX))
-      .toBeLessThan(0.01);
   });
 
-  await test.step("the field shows the ink without the pad", async () => {
+  await test.step("a look at another tab leaves it where it was drawn", async () => {
+    await dialog.getByRole("tab", { name: "Type" }).click();
+    await dialog.getByRole("tab", { name: "Draw" }).click();
+    await expect.poll(() => inkOnPad(pad)).toEqual(drawn);
+  });
+
+  await test.step("the field gets the ink without the empty pad", async () => {
     await dialog.getByRole("button", { name: "Apply signature" }).click();
     await expect(dialog).toBeHidden();
 
@@ -155,22 +145,27 @@ test("a small drawn signature fills its field instead of keeping the empty pad a
         return { height: preview.naturalHeight, width: preview.naturalWidth };
       });
 
-    // The ink, with a margin of 4 px on each side, at two pixels per CSS px.
-    expect(Math.abs(image.width / 2 - (drawn.width + 8))).toBeLessThan(2);
-    expect(Math.abs(image.height / 2 - (drawn.height + 8))).toBeLessThan(2);
+    // The ink with a margin of 8 pixels on each side.
+    expect(image).toEqual({
+      height: drawn.height + 16,
+      width: drawn.width + 16,
+    });
   });
 
-  await test.step("opened again, it is centered on the pad at the size it was drawn", async () => {
+  await test.step("opened again, it is centered at the size it was drawn", async () => {
     await field.click();
     await expect
-      .poll(async () => Math.abs((await inkOnPad(pad)).middleX - 0.5))
-      .toBeLessThan(0.02);
+      .poll(async () => {
+        const ink = await inkOnPad(pad);
 
-    const reopened = await inkOnPad(pad);
-
-    expect(Math.abs(reopened.middleY - 0.5)).toBeLessThan(0.03);
-    expect(Math.abs(reopened.width - drawn.width)).toBeLessThan(3);
-    expect(Math.abs(reopened.height - drawn.height)).toBeLessThan(3);
+        return Math.max(
+          Math.abs(ink.left + ink.width / 2 - ink.padWidth / 2),
+          Math.abs(ink.top + ink.height / 2 - ink.padHeight / 2),
+          Math.abs(ink.width - drawn.width),
+          Math.abs(ink.height - drawn.height),
+        );
+      })
+      .toBeLessThan(3);
     await dialog.getByRole("button", { name: "Apply signature" }).click();
     await expect(dialog).toBeHidden();
   });

@@ -2426,11 +2426,9 @@ function SignatureModal({
   canRememberSignature: boolean;
   signerName: string;
 }) {
-  const [drawnSignatureDataUrl, setDrawnSignatureDataUrl] = useState<
-    string | null
-  >(
-    entryMode(existingEntry) === "drawn"
-      ? (existingEntry?.imageDataUrl ?? null)
+  const [drawnSignature, setDrawnSignature] = useState<DrawnSignature | null>(
+    entryMode(existingEntry) === "drawn" && existingEntry?.imageDataUrl
+      ? { image: existingEntry.imageDataUrl, pad: existingEntry.imageDataUrl }
       : null,
   );
   const [uploadedSignatureDataUrl, setUploadedSignatureDataUrl] = useState<
@@ -2449,7 +2447,7 @@ function SignatureModal({
   const uploadRequestRef = useRef(0);
   const imageForMode =
     signatureMode === "drawn"
-      ? drawnSignatureDataUrl
+      ? (drawnSignature?.image ?? null)
       : signatureMode === "uploaded"
         ? uploadedSignatureDataUrl
         : signatureMode === "saved"
@@ -2563,15 +2561,15 @@ function SignatureModal({
               emptyMessage={drawPreviewMessage}
               // The canvas unmounts while the Type tab is shown, so it is seeded
               // from the drawing that Apply would use, never a stale one.
-              initialDataUrl={drawnSignatureDataUrl}
+              initialDataUrl={drawnSignature?.pad}
               key={drawnSignatureVersion}
-              onChange={setDrawnSignatureDataUrl}
+              onChange={setDrawnSignature}
             />
             <div className="mt-2 flex justify-end">
               <ShellButton
                 className="min-h-10 px-4 text-sm"
                 onClick={() => {
-                  setDrawnSignatureDataUrl(null);
+                  setDrawnSignature(null);
                   onClearDrawnSignature();
                 }}
                 variant="ghost"
@@ -2699,6 +2697,9 @@ function SignatureModal({
   );
 }
 
+/** What Apply uses, and the whole pad to carry on drawing from. */
+type DrawnSignature = { image: string; pad: string };
+
 function SignatureDrawCanvas({
   emptyMessage,
   initialDataUrl,
@@ -2706,15 +2707,12 @@ function SignatureDrawCanvas({
 }: {
   emptyMessage: string;
   initialDataUrl?: string | null;
-  onChange: (value: string | null) => void;
+  onChange: (value: DrawnSignature) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const storedDataUrlRef = useRef<string | null>(initialDataUrl ?? null);
-  // What is drawn here is kept as the whole pad, so a resize leaves it where
-  // it is. A signature applied earlier comes back as only its ink.
-  const storedIsWholePadRef = useRef(false);
   const [hasSignature, setHasSignature] = useState(Boolean(initialDataUrl));
 
   useEffect(() => {
@@ -2740,17 +2738,11 @@ function SignatureDrawCanvas({
       const image = new window.Image();
 
       image.onload = () => {
+        // Centered at the size it was drawn, or smaller if the pad now is: an
+        // applied signature comes back without the pad that was around it.
         const { clientHeight, clientWidth } = canvas;
-
-        if (storedIsWholePadRef.current) {
-          context.drawImage(image, 0, 0, clientWidth, clientHeight);
-          return;
-        }
-
-        // Centered at the size it was drawn, or smaller if the pad now is.
-        const ratio = Math.max(window.devicePixelRatio || 1, 1);
         const scale = Math.min(
-          1 / ratio,
+          1 / Math.max(window.devicePixelRatio || 1, 1),
           clientWidth / image.width,
           clientHeight / image.height,
         );
@@ -2824,10 +2816,11 @@ function SignatureDrawCanvas({
       return;
     }
 
-    storedDataUrlRef.current = canvas.toDataURL("image/png");
-    storedIsWholePadRef.current = true;
+    const dataUrl = canvas.toDataURL("image/png");
+
+    storedDataUrlRef.current = dataUrl;
     setHasSignature(true);
-    onChange(drawnSignatureImage(canvas));
+    onChange({ image: drawnSignatureImage(canvas), pad: dataUrl });
   }
 
   function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
